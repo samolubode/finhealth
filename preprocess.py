@@ -21,20 +21,43 @@ def preprocess_data(df, encoders=None, is_train=True):
     df_proc = df_proc.drop(columns=['business_age_years', 'business_age_months'])
     
     # Numerical and Categorical columns
-    numerical_cols = df_proc.select_dtypes(include=['float64', 'int64']).columns
-    categorical_cols = df_proc.select_dtypes(include=['object']).columns
+    numerical_cols = list(df_proc.select_dtypes(include=['float64', 'int64']).columns)
+    categorical_cols = list(df_proc.select_dtypes(include=['object']).columns)
     
     # Handle numerical missing values (median)
     for col in numerical_cols:
         df_proc[col] = df_proc[col].fillna(df_proc[col].median())
         
-        # Apply log transform to skewed variables
-        if col in ['personal_income', 'business_expenses', 'business_turnover']:
-            df_proc[col] = np.log1p(df_proc[col])
+    # Feature Engineering: Financial Ratios
+    df_proc['expense_ratio'] = df_proc['business_expenses'] / (df_proc['business_turnover'] + 1e-6)
+    df_proc['income_to_expense'] = df_proc['personal_income'] / (df_proc['business_expenses'] + 1e-6)
+    
+    # Feature Engineering: Country-based Aggregations
+    for col in ['personal_income', 'business_turnover', 'business_expenses']:
+        country_avg = df_proc.groupby('country')[col].transform('mean')
+        df_proc[f'{col}_vs_country_avg'] = df_proc[col] / (country_avg + 1e-6)
+        
+    # Feature Engineering: Age Binning
+    df_proc['owner_age_bin'] = pd.cut(df_proc['owner_age'], bins=[0, 25, 40, 60, 120], labels=['Young', 'Middle', 'Senior', 'Veteran'])
+    df_proc['owner_age_bin'] = df_proc['owner_age_bin'].astype(str) # Convert to string to avoid categorical issues
+    if 'owner_age_bin' not in categorical_cols:
+        categorical_cols.append('owner_age_bin')
+    
+    # Update numerical_cols list after adding ratios
+    new_num_cols = ['expense_ratio', 'income_to_expense', 'personal_income_vs_country_avg', 
+                    'business_turnover_vs_country_avg', 'business_expenses_vs_country_avg']
+    for c in new_num_cols:
+        if c not in numerical_cols:
+            numerical_cols.append(c)
+
+    # Apply log transform to skewed variables
+    for col in ['personal_income', 'business_expenses', 'business_turnover']:
+        df_proc[col] = np.log1p(df_proc[col])
             
     # Handle categorical missing values ("Missing")
     for col in categorical_cols:
         df_proc[col] = df_proc[col].fillna('Missing')
+        df_proc[col] = df_proc[col].astype(str).replace('nan', 'Missing')
         
     # Categorical Encoding
     if encoders is None:
@@ -47,17 +70,16 @@ def preprocess_data(df, encoders=None, is_train=True):
     for col in categorical_cols:
         if col not in encoders:
             encoders[col] = LabelEncoder()
-            # Fit on both train/test if possible? No, follow standard practice.
-            # Convert to string to avoid type issues with 'Missing'
-            df_proc[col] = df_proc[col].astype(str)
+            # Fit on the current column (train)
             df_proc[col] = encoders[col].fit_transform(df_proc[col])
         else:
             # Handle unseen labels in test set
-            df_proc[col] = df_proc[col].astype(str)
-            # Map unknown labels to a new category or use the most frequent?
-            # LabelEncoder isn't great for unseen. Let's map unknown to a placeholder.
-            classes = encoders[col].classes_
-            df_proc[col] = df_proc[col].map(lambda x: x if x in classes else 'Missing')
+            classes = list(encoders[col].classes_)
+            # If 'Missing' isn't in classes, add it (though it should be)
+            if 'Missing' not in classes:
+                df_proc[col] = df_proc[col].apply(lambda x: x if x in classes else classes[0])
+            else:
+                df_proc[col] = df_proc[col].apply(lambda x: x if x in classes else 'Missing')
             df_proc[col] = encoders[col].transform(df_proc[col])
             
     return df_proc, target, ids, encoders
